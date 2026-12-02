@@ -21,7 +21,7 @@ from pydantic_ai import (
 from maxie_agent import __version__
 from maxie_agent.agent import build_agent
 from maxie_agent.config import Settings
-from maxie_agent.mentions import FileIndex, MentionCompleter, expand_mentions
+from maxie_agent.mentions import expand_mentions, mention_prompt_session
 from maxie_agent.permissions import Category, PermissionGate
 from maxie_agent.tools import MaxieDeps
 from maxie_agent.ui import UI
@@ -119,13 +119,9 @@ def _make_reader(settings: Settings):
     when not a TTY."""
     if sys.stdin.isatty():
         try:
-            from prompt_toolkit import PromptSession
-            from prompt_toolkit.completion import ThreadedCompleter
             from prompt_toolkit.formatted_text import HTML
 
-            # Threaded so scanning a big workspace never stalls typing.
-            completer = ThreadedCompleter(MentionCompleter(FileIndex(settings.workspace)))
-            session = PromptSession(completer=completer, complete_while_typing=True)
+            session = mention_prompt_session(settings.workspace)
             return lambda: session.prompt(HTML("<ansicyan><b>maxie&gt;</b></ansicyan> "))
         except Exception:  # noqa: BLE001 - any terminal incompatibility -> plain input
             pass
@@ -212,7 +208,11 @@ def main(argv: list[str] | None = None) -> int:
         ui.error(f"Workspace {settings.workspace} is not a folder.")
         return 2
 
-    gate = PermissionGate(ask=ui.ask_permission, auto={Category.READ} if settings.allow_read else set())
+    gate = PermissionGate(
+        ask=ui.ask_permission,
+        on_auto=ui.note_auto_approved,
+        auto={Category.READ} if settings.allow_read else set(),
+    )
     deps = MaxieDeps(settings=settings, gate=gate)
     agent = build_agent(settings)
     history = History(settings.history_char_budget)

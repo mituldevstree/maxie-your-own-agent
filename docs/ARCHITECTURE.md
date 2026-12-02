@@ -14,6 +14,8 @@ maxie_agent/
   mentions.py             @path mentions: attach tagged files to the prompt, @-completion menu
   ui.py                   rich console output, welcome screen, live status line, streaming,
                           permission prompt rendering
+  activity.py             Claude Code-style activity log text: `● Read(path)` / `⎿  Read 12 lines`,
+                          result summaries per tool, numbered diffs (pure functions)
   usage.py                session token totals (SessionUsage) and token/duration formatting
   cli.py                  arg parsing, Ollama health check, REPL, history trimming
   prompts/SYSTEM_PROMPT.md  Maxie's base instructions (loaded at runtime)
@@ -48,6 +50,7 @@ user input ──► cli.run_turn()
 - **History is trimmed by whole turns.** Each turn's `new_messages()` is kept as one unit, and the oldest units are dropped once the total exceeds `history_char_budget`. That keeps tool-call/tool-return pairs intact.
 - **Shell:** `cmd.exe` on Windows and `/bin/sh` elsewhere (via `shell=True`), with `stdin=DEVNULL` so interactive commands fail fast instead of hanging. On timeout the whole process tree is killed (`taskkill /T` or `killpg`), because killing only the shell would leave its children holding the output pipes open.
 - **`@` mentions skip the permission gate.** The user typed the path, so the read is theirs, not the model's. They are still confined to the workspace, rendered with the same `numbered_view` / `dir_view` helpers as `read_file` / `list_dir`, and capped by `mention_max_chars`. The attached text becomes part of the user prompt, so it is stored in history and trimmed with its turn.
+- **The activity log prints a tool's header when the tool starts.** pydantic-ai emits a `FunctionToolCallEvent` for every call in a batch before running any of them, so `ui.UI` queues the calls and prints the next header only when the previous result arrives. Each header therefore sits directly above its own permission prompt and result. A write's diff reaches the UI from `ask_permission`, or from `PermissionGate.on_auto` when the write was auto-approved; the diff is shown under the result only in the second case.
 - **Truncation:** every tool output is capped (`max_tool_output_chars`, head + tail), because local models run with small context windows.
 
 ## Adding a tool

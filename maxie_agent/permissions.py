@@ -35,6 +35,8 @@ class Decision:
 
 # ask(category, summary, detail) -> (Answer, feedback text or None)
 AskFn = Callable[[Category, str, "str | None"], "tuple[Answer, str | None]"]
+# on_auto(category, summary, detail): told about actions approved without asking.
+NotifyFn = Callable[[Category, str, "str | None"], None]
 
 
 def parse_answer(raw: str) -> tuple[Answer, str | None]:
@@ -56,11 +58,13 @@ class PermissionGate:
     auto: set[Category] = field(default_factory=set)
     # "always" for shell is per exact command, never the whole category.
     allowed_commands: set[str] = field(default_factory=set)
+    # So the UI can still show what an auto-approved write changes.
+    on_auto: NotifyFn | None = None
 
     def request(self, category: Category, summary: str, detail: str | None = None) -> Decision:
-        if category in self.auto:
-            return Decision(True)
-        if category is Category.SHELL and summary in self.allowed_commands:
+        if category in self.auto or (category is Category.SHELL and summary in self.allowed_commands):
+            if self.on_auto:
+                self.on_auto(category, summary, detail)
             return Decision(True)
 
         answer, feedback = self.ask(category, summary, detail)

@@ -34,6 +34,7 @@ from rich.table import Table
 from rich.text import Text
 
 from maxie_agent import __version__
+from maxie_agent.activity import VERBS, call_title, diff_lines, result_lines
 from maxie_agent.config import Settings
 from maxie_agent.mentions import Expanded
 from maxie_agent.permissions import Answer, Category, parse_answer
@@ -91,10 +92,12 @@ class Glyphs:
     up: str
     down: str
     sep: str
+    dot: str  # bullet of a message or tool call
+    elbow: str  # in front of a tool's result
 
 
-UNICODE_GLYPHS = Glyphs(("·", "✢", "✳", "✶", "✻", "✽", "✻", "✶", "✳", "✢"), "✻", "…", "↑", "↓", " · ")
-ASCII_GLYPHS = Glyphs(("-", "\\", "|", "/"), "*", "...", "in", "out", " | ")
+UNICODE_GLYPHS = Glyphs(("·", "✢", "✳", "✶", "✻", "✽", "✻", "✶", "✳", "✢"), "✻", "…", "↑", "↓", " · ", "●", "⎿")
+ASCII_GLYPHS = Glyphs(("-", "\\", "|", "/"), "*", "...", "in", "out", " | ", "*", "`-")
 
 
 class _Status:
@@ -127,11 +130,17 @@ class UI:
         self._at_line_start = True
         self._mode: str | None = None  # "text" | "thinking" | "tool"
         self._streamed_text = False
+        self._indent_next = False  # streamed text: indent the next line under its bullet
+        # tool calls: announced but not started, the one running, and a write's diff
+        self._queue: list[ToolCallPart] = []
+        self._running: ToolCallPart | None = None
+        self._write_diff: str | None = None
+        self._diff_shown = False  # the permission prompt already showed _write_diff
         # live status line
         self._live: Live | None = None
         self.turn_start = time.monotonic()
         self.verb = SPINNER_VERBS[0]
-        self.activity: str | None = None  # "thinking", "running read_file", ...
+        self.activity: str | None = None  # "thinking", "Read(src/app.py)", ...
         self.run_usage: RunUsage | None = None  # the running agent's usage, updated by pydantic-ai
         self._live_chars = 0  # chars streamed by the in-flight response, not yet in run_usage
         self._counted_out = 0
@@ -255,6 +264,10 @@ class UI:
         self._mode = None
         self._streamed_text = False
         self._at_line_start = True
+        self._indent_next = False
+        self._queue.clear()
+        self._running = None
+        self._write_diff, self._diff_shown = None, False
         self.turn_start = time.monotonic()
         self.verb = random.choice(SPINNER_VERBS)
         self.activity = None
@@ -266,8 +279,7 @@ class UI:
     def end_turn(self, output: str | None, usage: RunUsage | None = None, context_tokens: int | None = None) -> None:
         self.stop_spinner()
         if output and not self._streamed_text:
-            self.ensure_newline()
-            self._write(output)
+            self._text(output)
         self.ensure_newline()
         self.console.print()
         self.console.print(self.turn_summary(usage, context_tokens))
@@ -291,69 +303,139 @@ class UI:
                         style="yellow" if pct >= 80 else "dim")
         return line
 
-    def _text(self, s: str) -> None:
+    # Each message, thought and tool call is its own block with a bullet, like Claude Code:
+    #   ● Read(src/app.py)
+    #     ⎿  Read 120 lines
+    #
+    #   ● The bug is in ...
+
+    def _begin_item(self) -> None:
+        """Start a new block: a blank line after whatever came before."""
         self.stop_spinner()
-        self.activity = None
+        self.ensure_newline()
+        self.console.print()
+
+    def _write_indented(self, s: str, style: str | None = None) -> None:
+        """Write streamed text with its continuation lines indented under the block's bullet."""
+        out = []
+        for piece in re.split(r"(\n)", s):
+            if piece == "\n":
+                out.append("\n")
+                self._indent_next = True
+            elif piece:
+                if self._indent_next:
+                    out.append("  ")
+                    self._indent_next = False
+                out.append(piece)
+        self._write("".join(out), style)
+
+    def _text(self, s: str) -> None:
         self._count(s)
         if self._mode != "text":
-            self.ensure_newline()
-            if self._mode is not None:
-                self.console.print()
+            s = s.lstrip()
+            if not s:
+                return  # leading whitespace: open the block at the first real text
+            self._begin_item()
             self._mode = "text"
+            self._indent_next = False
+            self._write(f"{self.glyphs.dot} ", style="bold")
+        else:
+            self.stop_spinner()
+        self.activity = None
         self._streamed_text = True
-        self._write(s)
+        self._write_indented(s)
 
     def _thinking(self, s: str) -> None:
         self._count(s)
+        g = self.glyphs
         if not self.settings.show_thinking and self.console.is_terminal:
             # The status line stands in for the reasoning text.
             self.activity = "thinking"
+            if self._mode == "text":
+                self._mode = "thinking"  # text after this opens a new block
             self._start_spinner()
             return
-        self.stop_spinner()
         if self._mode != "thinking":
-            self.ensure_newline()
+            if self.settings.show_thinking:
+                s = s.lstrip()
+                if not s:
+                    return
+            self._begin_item()
             self._mode = "thinking"
-            if not self.settings.show_thinking:
-                self._write("thinking...\n", style="dim italic")
+            self._write(f"{g.mark} Thinking{g.ellipsis}\n", style="dim italic")
+            self._indent_next = True
+        else:
+            self.stop_spinner()
         if self.settings.show_thinking:
-            self._write(s, style="dim italic")
+            self._write_indented(s, style="dim italic")
 
-    def _tool_args(self, chunk: object) -> None:
+    def _tool_args(self, chunk: object, tool_name: str | None = None) -> None:
         """The model is writing a tool call (can take minutes for a big file on CPU)."""
         self._count(chunk)
         if self._mode in ("text", "thinking"):
             self._mode = "tool"
-        self.activity = None
+        if tool_name:
+            self.activity = f"preparing {VERBS.get(tool_name, tool_name)}"
         self._start_spinner()
 
-    def _tool_call(self, part: ToolCallPart) -> None:
-        self.ensure_newline()
+    def _queue_call(self, part: ToolCallPart) -> None:
+        """pydantic-ai announces every call of a batch before running any of them, then runs
+        Maxie's sequential tools in order. So a call's header is printed when it starts, right
+        before its permission prompt and its result."""
+        self._queue.append(part)
+        if self._running is None:
+            self._start_next_call()
+
+    def _start_next_call(self) -> None:
+        if not self._queue:
+            self._running = None
+            self.activity = None  # back to waiting on the model
+            self._start_spinner()
+            return
+        part = self._running = self._queue.pop(0)
+        self._write_diff, self._diff_shown = None, False
+        verb, inner = call_title(part.tool_name, _call_args(part))
+        self._begin_item()
         self._mode = "tool"
-        try:
-            args = part.args_as_dict()
-        except (ValueError, json.JSONDecodeError):
-            args = {"args": str(part.args)}
-        shown = []
-        for k, v in args.items():
-            if isinstance(v, str) and (len(v) > 60 or "\n" in v):
-                v = f"<{len(v)} chars>"
-            shown.append(f"{k}={v!r}" if isinstance(v, str) else f"{k}={v}")
-        self.console.print(f"[bold blue]>[/] [bold]{part.tool_name}[/]({escape(', '.join(shown))})", markup=True)
-        self.activity = f"running {part.tool_name}"
+        line = Text(f"{self.glyphs.dot} ", style="green")
+        line.append(verb, style="bold")
+        line.append(f"({inner})")
+        self.console.print(line, no_wrap=True, overflow="ellipsis")
+        title = f"{verb}({inner})"
+        self.activity = title if len(title) <= 50 else title[:49] + self.glyphs.ellipsis
         self._start_spinner()
 
     def _tool_result(self, event: FunctionToolResultEvent) -> None:
         part = event.part
+        if self._running is None or self._running.tool_call_id != part.tool_call_id:
+            # Not the call shown as running: show this one's header first.
+            call = next((c for c in self._queue if c.tool_call_id == part.tool_call_id), None)
+            if call is not None:
+                self._queue.remove(call)
+            self._queue.insert(0, call or ToolCallPart(part.tool_name, {}, part.tool_call_id))
+            self._start_next_call()
         if isinstance(part, RetryPromptPart):
-            msg = part.content if isinstance(part.content, str) else "invalid arguments"
-            self.console.print(f"  [yellow]retry:[/] {_first_line(msg)}", markup=True)
+            content = part.content if isinstance(part.content, str) else "invalid arguments"
+            outcome = "retried"
         else:
-            text = str(getattr(part, "content", ""))
-            style = "red" if text.startswith("DENIED") else "dim"
-            self.console.print(f"  [{style}]{_first_line(text)}[/]", markup=True)
-        self.activity = None  # back to waiting on the model
-        self._start_spinner()
+            content, outcome = part.content, getattr(part, "outcome", "success")
+        lines = result_lines(part.tool_name, _call_args(self._running), content, outcome, self._write_diff)
+        if self._write_diff and not self._diff_shown:
+            lines += diff_lines(self._write_diff)  # auto-approved: no prompt showed this change
+        self._print_result(lines)
+        self._running = None
+        self._start_next_call()
+
+    def _print_result(self, lines: list[tuple[str, str]]) -> None:
+        for i, (text, style) in enumerate(lines):
+            line = Text(f"  {self.glyphs.elbow}  " if i == 0 else "     ", style="dim")
+            line.append(_clean(text), style=style)
+            self.console.print(line, no_wrap=True, overflow="ellipsis")
+
+    def note_auto_approved(self, category: Category, summary: str, detail: str | None) -> None:
+        """PermissionGate.on_auto: keep an auto-approved write's diff to show under its result."""
+        if category is Category.WRITE:
+            self._write_diff, self._diff_shown = detail, False
 
     async def handle_events(self, ctx, events: AsyncIterable) -> None:
         """pydantic-ai event_stream_handler."""
@@ -365,7 +447,7 @@ class UI:
                 elif isinstance(event.part, ThinkingPart):
                     self._thinking(event.part.content)
                 elif isinstance(event.part, ToolCallPart):
-                    self._tool_args(event.part.args)
+                    self._tool_args(event.part.args, event.part.tool_name)
             elif isinstance(event, PartDeltaEvent):
                 if isinstance(event.delta, TextPartDelta):
                     self._text(event.delta.content_delta)
@@ -374,7 +456,7 @@ class UI:
                 elif isinstance(event.delta, ToolCallPartDelta):
                     self._tool_args(event.delta.args_delta)
             elif isinstance(event, FunctionToolCallEvent):
-                self._tool_call(event.part)
+                self._queue_call(event.part)
             elif isinstance(event, FunctionToolResultEvent):
                 self._tool_result(event)
 
@@ -383,6 +465,8 @@ class UI:
     def ask_permission(self, category: Category, summary: str, detail: str | None) -> tuple[Answer, str | None]:
         self.stop_spinner()  # input() below cannot share the terminal with a live line
         self.ensure_newline()
+        if category is Category.WRITE:
+            self._write_diff, self._diff_shown = detail, True
         color = CATEGORY_STYLE[category]
         self.console.print(
             Panel(Text(summary), title=f"Maxie wants to [bold]{category.value.upper()}[/]",
@@ -422,8 +506,19 @@ class UI:
             self.console.print(f"  [yellow]... {extra} more diff lines not shown[/]")
 
 
-def _first_line(text: str, width: int = 110) -> str:
-    line = text.strip().split("\n", 1)[0]
-    if len(line) > width:
-        line = line[: width - 3] + "..."
-    return escape(line)
+_ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|[\x00-\x08\x0b-\x1f\x7f]")
+
+
+def _clean(text: str) -> str:
+    """Tool output shown in the terminal: last carriage-return segment, no escape codes."""
+    return _ANSI.sub("", text.rsplit("\r", 1)[-1])
+
+
+def _call_args(part: ToolCallPart | None) -> dict:
+    if part is None:
+        return {}
+    try:
+        args = part.args_as_dict()
+    except (ValueError, json.JSONDecodeError):
+        return {"args": str(part.args)}
+    return args if isinstance(args, dict) else {"args": str(args)}

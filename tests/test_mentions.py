@@ -1,6 +1,11 @@
+import threading
+import time
+
 import pytest
 from prompt_toolkit.completion import CompleteEvent
 from prompt_toolkit.document import Document
+from prompt_toolkit.input import create_pipe_input
+from prompt_toolkit.output import DummyOutput
 
 from maxie_agent.config import Settings
 from maxie_agent.mentions import (
@@ -9,6 +14,7 @@ from maxie_agent.mentions import (
     MentionCompleter,
     expand_mentions,
     find_mentions,
+    mention_prompt_session,
     rank,
 )
 
@@ -114,11 +120,71 @@ def complete(completer, text):
 
 def test_completer(tmp_path):
     (tmp_path / "app.py").write_text("")
+    (tmp_path / "src").mkdir()
     (tmp_path / "my dir").mkdir()
     (tmp_path / "my dir" / "a b.txt").write_text("")
     c = MentionCompleter(FileIndex(tmp_path))
-    assert complete(c, "fix @ap") == [("app.py", -2)]
-    assert complete(c, "open @my") == [('"my dir/', -2), ('"my dir/a b.txt"', -2)]
-    assert complete(c, 'open @"my dir/a') == [('"my dir/a b.txt"', -9)]
+    # Files end the mention with a space; folders stay open (no space, no closing quote).
+    assert complete(c, "fix @ap") == [("app.py ", -2)]
+    assert complete(c, "open @my") == [('"my dir/', -2), ('"my dir/a b.txt" ', -2)]
+    assert complete(c, 'open @"my dir/a') == [('"my dir/a b.txt" ', -9)]
+    assert complete(c, "@src/") == []  # the folder itself would change nothing
     assert complete(c, "mail me@ap") == []
     assert complete(c, "no mention") == []
+
+
+def test_completer_no_double_space(tmp_path):
+    (tmp_path / "app.py").write_text("")
+    c = MentionCompleter(FileIndex(tmp_path))
+    doc = Document("fix @ap now", cursor_position=len("fix @ap"))
+    assert [x.text for x in c.get_completions(doc, CompleteEvent())] == ["app.py"]
+
+
+# ---------------------------------------------------------------- the prompt, driven by keystrokes
+
+ENTER, BACKSPACE, DOWN, UP, ESC = "\r", "\x7f", "\x1b[B", "\x1b[A", "\x1b"
+
+
+@pytest.fixture
+def project(tmp_path):
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "app.py").write_text("")
+    (tmp_path / "src" / "util.py").write_text("")
+    (tmp_path / "readme.md").write_text("")
+    return tmp_path
+
+
+def type_into_prompt(root, *keys, delay=0.3):
+    """Send keys one by one, paced like a person, so the background completer can answer."""
+    with create_pipe_input() as inp:
+        session = mention_prompt_session(root, input=inp, output=DummyOutput())
+
+        def feed():
+            for k in keys:
+                time.sleep(delay)
+                inp.send_text(k)
+
+        threading.Thread(target=feed, daemon=True).start()
+        return session.prompt("> ")
+
+
+def test_enter_on_folder_opens_it_instead_of_sending(project):
+    # @sr -> Enter picks "src/" and lists its contents -> Enter picks the first file -> Enter sends.
+    assert type_into_prompt(project, "fix @sr", ENTER, ENTER, ENTER) == "fix @src/app.py "
+
+
+def test_arrows_move_highlight_without_changing_text(project):
+    assert type_into_prompt(project, "@src/", DOWN, DOWN, UP, ENTER, ENTER) == "@src/util.py "
+
+
+def test_backspace_refilters(project):
+    # "@src/utx" matches nothing; deleting the x must bring util.py back.
+    assert type_into_prompt(project, "@src/utx", BACKSPACE, ENTER, ENTER) == "@src/util.py "
+
+
+def test_escape_closes_menu_then_enter_sends(project):
+    assert type_into_prompt(project, "see @rea", ESC, ENTER) == "see @rea"
+
+
+def test_enter_without_mention_sends(project):
+    assert type_into_prompt(project, "hello", ENTER) == "hello"

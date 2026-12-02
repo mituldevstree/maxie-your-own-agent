@@ -142,6 +142,8 @@ def dir_view(p: Path, name: str) -> str:
 
 def numbered_view(lines: list[str], name: str, start: int, limit: int, max_chars: int) -> str:
     """read_file's output: a header, numbered lines, and where to continue."""
+    if len(lines) > 1 and lines[-1] == "":
+        lines = lines[:-1]  # a final newline ends the last line; it does not start another
     total = len(lines)
     start = max(1, start)
     chunk = lines[start - 1 : start - 1 + limit]

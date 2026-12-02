@@ -1,6 +1,9 @@
 """@-mentions: tag workspace files or folders in a prompt with `@path` to attach them.
 
-At the prompt, typing `@` opens a completion menu of workspace paths. When the line is sent, each
+At the prompt, typing `@` opens a menu of workspace paths that works like Claude Code's: the first
+match is highlighted, Up/Down move the highlight, Enter or Tab inserts it (a folder keeps the menu
+open on its contents), Esc closes it, and every edit inside the mention re-filters the list.
+When the line is sent, each
 `@path` that names something inside the workspace is read and appended to the prompt in the same
 form read_file / list_dir would return it, so the model needs no tool call for it. The user typed
 the path, so these reads are the user's own and do not go through the permission gate.
@@ -15,8 +18,12 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from prompt_toolkit.completion import CompleteEvent, Completer, Completion
+from prompt_toolkit import PromptSession
+from prompt_toolkit.buffer import Buffer
+from prompt_toolkit.completion import CompleteEvent, Completer, Completion, ThreadedCompleter
 from prompt_toolkit.document import Document
+from prompt_toolkit.filters import has_completions
+from prompt_toolkit.key_binding import KeyBindings, KeyPressEvent
 
 from maxie_agent.config import Settings
 from maxie_agent.tools import IGNORE_DIRS, _is_binary, _read_text, dir_view, numbered_view
@@ -193,11 +200,89 @@ class MentionCompleter(Completer):
         if not m:
             return
         typed = m.group(1)
+        # A file ends the mention with a space (closing the menu) unless one already follows.
+        space = "" if document.text_after_cursor[:1].isspace() else " "
         for path in rank(self.index.paths(), typed.lstrip('"'), self.limit):
             is_dir = path.endswith("/")
-            text = path
-            if " " in path:
-                # Quote it; leave a folder's quote open so its path can be continued.
-                text = f'"{path}' if is_dir else f'"{path}"'
+            quoted = " " in path
+            if is_dir:
+                # No space and, if quoted, no closing quote: the mention goes on into the folder.
+                text = f'"{path}' if quoted else path
+            else:
+                text = (f'"{path}"' if quoted else path) + space
+            if text == typed:
+                continue  # inserting it would change nothing
             yield Completion(text, start_position=-len(typed), display=path,
                              display_meta="folder" if is_dir else "")
+
+
+# ---------------------------------------------------------------- prompt
+
+def _mention_keys() -> KeyBindings:
+    """Keys while the @ menu is open. Up/Down move the highlight without changing the typed text;
+    Enter or Tab inserts the highlighted path; Esc closes the menu. With no menu open these keys
+    keep their usual meaning, so Enter sends the message."""
+    kb = KeyBindings()
+
+    @kb.add("enter", filter=has_completions)
+    @kb.add("tab", filter=has_completions)
+    def _accept(event: KeyPressEvent) -> None:
+        buf = event.current_buffer
+        state = buf.complete_state
+        i = state.complete_index if state.complete_index is not None else 0
+        # Inserting fires completion again: a folder reopens the menu on its contents.
+        buf.apply_completion(state.completions[min(i, len(state.completions) - 1)])
+
+    @kb.add("down", filter=has_completions)
+    def _down(event: KeyPressEvent) -> None:
+        _move(event.current_buffer, 1)
+
+    @kb.add("up", filter=has_completions)
+    def _up(event: KeyPressEvent) -> None:
+        _move(event.current_buffer, -1)
+
+    @kb.add("escape", filter=has_completions, eager=True)
+    def _close(event: KeyPressEvent) -> None:
+        event.current_buffer.complete_state = None
+
+    return kb
+
+
+def _move(buf: Buffer, step: int) -> None:
+    """Move the highlight, wrapping around. Unlike prompt_toolkit's own complete_next, this does
+    not write the highlighted path into the input, so typing keeps filtering."""
+    state = buf.complete_state
+    n = len(state.completions)
+    if state.complete_index is None:
+        state.complete_index = 0 if step > 0 else n - 1
+    else:
+        state.complete_index = (state.complete_index + step) % n
+
+
+def _highlight_first(buf: Buffer) -> None:
+    """Highlight the first match as soon as matches arrive. Setting the index directly (rather than
+    go_to_completion) highlights it without inserting it."""
+    state = buf.complete_state
+    if state is not None and state.completions and state.complete_index is None:
+        state.complete_index = 0
+
+
+def _refilter(buf: Buffer) -> None:
+    """prompt_toolkit only completes after an insert. Re-run it after any edit inside an @mention
+    too (Backspace, Delete, Ctrl+W, paste), so removing a character re-filters the list."""
+    if buf.complete_state is None and _TYPING.search(buf.document.text_before_cursor):
+        buf.start_completion()
+
+
+def mention_prompt_session(root: Path, **kwargs) -> PromptSession:
+    """A PromptSession with the @ file menu for workspace `root`. Extra kwargs go to PromptSession."""
+    session = PromptSession(
+        # Threaded so scanning a big workspace never stalls typing.
+        completer=ThreadedCompleter(MentionCompleter(FileIndex(root))),
+        complete_while_typing=True,
+        key_bindings=_mention_keys(),
+        **kwargs,
+    )
+    session.default_buffer.on_completions_changed += _highlight_first
+    session.default_buffer.on_text_changed += _refilter
+    return session

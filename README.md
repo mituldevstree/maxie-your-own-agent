@@ -81,9 +81,57 @@ maxie> explain @src/app.py
 maxie> the tests in @tests/ fail since @"src/my utils.js" changed, fix it
 ```
 
-As you type after `@`, a menu suggests matching workspace files and folders (`Tab` or the arrow keys to pick one). Prefix, file-name and fuzzy matches are all offered; `node_modules`, `.git` and other ignored folders are skipped. Quote paths that contain spaces.
+As you type after `@`, a menu lists matching workspace files and folders, with the best match highlighted. Prefix, file-name and fuzzy matches are all offered; `node_modules`, `.git` and other ignored folders are skipped. Every character you add or delete re-filters the list.
+
+| Key (menu open) | Action |
+|---|---|
+| `↑` / `↓` | Move the highlight |
+| `Enter` or `Tab` | Insert the highlighted path. A folder opens: its contents are listed next. A file ends the mention with a space and closes the menu. |
+| `Esc` | Close the menu |
+
+While the menu is open, `Enter` picks a path instead of sending; press `Enter` again once the menu is closed to send. Quote paths that contain spaces (the menu does it for you).
 
 When you send the message, each tagged file is attached as `read_file` would show it (the first 400 lines, numbered), and a tagged folder as its `list_dir` listing. Maxie prints a `@ path (N lines)` line for each. You typed the path yourself, so tagged files are read without a permission prompt. Paths outside the workspace, missing paths and binary files are not attached, and Maxie warns you. Attachments are capped at 24,000 characters per message, to protect the local model's small context window.
+
+### What Maxie is doing
+
+Maxie logs each step as it works, like Claude Code does. Each message and tool call gets its own bullet, and each tool call shows its result under `⎿`:
+
+```
+● I'll look at the project first.
+
+● Find(pattern: "*.py")
+  ⎿  Found 3 files
+
+● Read(src/app.py)
+  ⎿  Read 6 lines
+
+● Search(pattern: "def ", path: "src")
+  ⎿  Found 3 matches in 2 files
+
+● Update(src/app.py)
+  ⎿  Updated src/app.py with 1 addition and 1 removal
+         1   def main():
+         2 -     run()
+         2 +     run(debug=True)
+
+● Shell(python -m pytest -q)
+  ⎿  … +3 earlier lines
+     52 passed in 10.63s
+
+● Done. `main()` now calls `run(debug=True)` and the tests pass.
+```
+
+| Tool | Shown as | Result line |
+|---|---|---|
+| `list_dir` | `List(path)` | number of entries |
+| `find_files` | `Find(pattern: …)` | number of files found |
+| `search_code` | `Search(pattern: …, path: …)` | matches and files |
+| `read_file` | `Read(path)` | lines read |
+| `edit_file` / `write_file` | `Update(path)` / `Write(path)` | lines added and removed |
+| `run_command` | `Shell(command)` | the last 4 lines of output; a non-zero exit code in red |
+
+Errors (such as a file that does not exist) and actions you denied show in red. A call that needs your approval shows its header first, then the permission prompt, then its result. For writes you have already approved with `a`, the diff is shown under the result, because no prompt showed it.
 
 ### Status line and token usage
 
