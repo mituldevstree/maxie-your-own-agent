@@ -1,0 +1,136 @@
+# Maxie
+
+Maxie is a local AI coding agent that runs in your terminal. It works on your web app or code in any language using a model on your own machine through [Ollama](https://ollama.com), with no cloud API. Before Maxie reads files, writes files or runs commands, it asks your permission.
+
+Built with [pydantic-ai](https://ai.pydantic.dev).
+
+## Requirements
+
+- Python 3.11+
+- Ollama running locally, with a model that supports **tool calling**. The default is `mimo-v2.6:latest`:
+  ```
+  ollama pull mimo-v2.6:latest
+  ```
+
+## Install
+
+From this folder:
+
+```
+pip install -r requirements.txt
+```
+
+To get a global `maxie` command you can run from any project folder, use this optional editable install:
+
+```
+pip install -e .
+```
+
+The `maxie` command only works if Python's user `Scripts` folder is on your `PATH`. If you get "command not found", use `python D:\path\to\Maxie-MyAgent\maxie.py` instead.
+
+## Usage
+
+Open a terminal in the project you want Maxie to work on, then run:
+
+```
+maxie                              # workspace = current folder
+maxie -w D:\Projects\my-web-app    # or point it at a folder
+python maxie.py -w D:\Projects\my-web-app
+```
+
+Then ask for what you want in plain language:
+
+```
+maxie> add a contact form page to this Express app with server-side validation
+maxie> why does `npm test` fail? fix it
+maxie> write a Python script that renames all .jpeg files in ./photos to .jpg
+```
+
+### Options
+
+| Flag | Env var | Default | Meaning |
+|---|---|---|---|
+| `-w, --workspace DIR` | | current folder | The folder Maxie may touch. Paths outside it are refused. |
+| `-m, --model NAME` | `MAXIE_MODEL` | `mimo-v2.6:latest` | Ollama model |
+| `--base-url URL` | `MAXIE_OLLAMA_URL` | `http://localhost:11434/v1` | Ollama's OpenAI-compatible endpoint |
+| `--allow-read` | | off | Approve all reads up front, and ask only for writes and commands |
+| `--timeout SEC` | `MAXIE_CMD_TIMEOUT` | `120` | Time limit for each shell command |
+| `--max-steps N` | `MAXIE_MAX_STEPS` | `60` | Most model requests allowed in one reply |
+| | `MAXIE_CONTEXT_WINDOW` | `32768` | Context size used to show how full the context is (display only; Ollama sets the real size) |
+
+### Commands inside Maxie
+
+| Command | Action |
+|---|---|
+| `/help` | Show commands and usage tips (also shown at startup) |
+| `/usage` | Token usage for the session: input, output, requests, tool calls, context fill (`/tokens` works too) |
+| `/clear` | Forget the conversation and start fresh |
+| `/perms` | Show what is approved for this session |
+| `/reset-perms` | Revoke every "always" approval |
+| `/think` | Show or hide the model's reasoning |
+| `/exit` | Quit (`Ctrl+D` works too) |
+
+Press `Ctrl+C` while Maxie is working to interrupt the current reply.
+
+### Status line and token usage
+
+While Maxie works, a live status line shows what it is doing, how long it has taken and roughly how many tokens it has generated:
+
+```
+✻ Pondering… (42s · ↓ 310 tokens · running read_file · ctrl+c to interrupt)
+```
+
+After each reply, a summary line shows the tokens the reply used and how full the context window is (yellow from 80%):
+
+```
+✻ Brewed for 1m 12s · ↑ 8.2k ↓ 412 tokens · 3 requests · context 9.1k/32.8k (28%)
+```
+
+`↑` counts prompt tokens sent to the model, summed over every request in the reply (each request re-sends the conversation). `↓` counts tokens the model generated. Interrupted or failed replies are counted too. The status line appears only in a real terminal.
+
+## Permissions
+
+Each tool falls into one of three categories, and each use is approved separately:
+
+| Category | Tools | What you see before approving |
+|---|---|---|
+| **read** | `list_dir`, `find_files`, `search_code`, `read_file` | The path or pattern |
+| **write** | `write_file`, `edit_file` | A diff of the change |
+| **shell** | `run_command` | The exact command |
+
+At a prompt, answer:
+
+- `y` to allow it once.
+- `a` to always allow it for this session. For read and write, this covers the whole category. For shell, it covers only that exact command.
+- `n` to deny it. Maxie is told you said no and won't retry the same action.
+- **any other text** to deny it and pass your text to Maxie as an instruction, for example `use pnpm, not npm`.
+
+Approvals last for the current session only, and nothing is saved to disk.
+
+Maxie can never access paths outside the workspace, even if you approve them.
+
+## Project instructions: `MAXIE.md`
+
+If the workspace root contains a `MAXIE.md`, Maxie loads it at startup as standing instructions for that project. This is the one file it reads without asking. Use it for things like:
+
+```markdown
+# MAXIE.md
+- Stack: Next.js 15 + TypeScript + Tailwind, pnpm.
+- Run tests with `pnpm test`, lint with `pnpm lint`.
+- Never edit files under `src/generated/`.
+```
+
+## Tips for local models
+
+- Local models are much slower than cloud models, especially on CPU only. Give focused tasks: "add X to file Y" works better than "build me a whole app".
+- **Context window:** Ollama loads `mimo-v2.6` with a 32k-token context by default. To raise it, set `OLLAMA_CONTEXT_LENGTH` (for example to `65536`) before starting Ollama. That uses more RAM. When the conversation gets long, Maxie drops the oldest turns; use `/clear` between unrelated tasks.
+- Maxie won't start servers that run until you stop them, such as `npm run dev`. Run those in another terminal yourself.
+- If tool calls misbehave, try a stronger tool-calling model, for example `maxie -m qwen3:14b`.
+
+## Development
+
+```
+python -m pytest -q      # tests; no model or Ollama needed
+```
+
+For the module layout, the design decisions and how to add a tool, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).

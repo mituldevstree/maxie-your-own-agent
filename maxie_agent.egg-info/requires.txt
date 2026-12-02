@@ -1,0 +1,7 @@
+pydantic-ai-slim[openai]>=2.77
+rich>=13
+prompt_toolkit>=3.0
+httpx>=0.27
+
+[dev]
+pytest>=8

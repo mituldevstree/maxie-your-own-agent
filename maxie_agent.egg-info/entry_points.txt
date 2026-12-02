@@ -1,0 +1,2 @@
+[console_scripts]
+maxie = maxie_agent.cli:main

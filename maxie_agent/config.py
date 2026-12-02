@@ -1,0 +1,40 @@
+"""Runtime settings. Precedence: CLI flag > environment variable > default."""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+
+
+def _env_int(name: str, default: int) -> int:
+    raw = os.environ.get(name)
+    if not raw:
+        return default
+    try:
+        return int(raw)
+    except ValueError:
+        return default
+
+
+@dataclass
+class Settings:
+    workspace: Path = field(default_factory=Path.cwd)
+    model: str = field(default_factory=lambda: os.environ.get("MAXIE_MODEL", "mimo-v2.6:latest"))
+    base_url: str = field(
+        default_factory=lambda: os.environ.get("MAXIE_OLLAMA_URL", "http://localhost:11434/v1")
+    )
+    command_timeout: int = field(default_factory=lambda: _env_int("MAXIE_CMD_TIMEOUT", 120))
+    max_steps: int = field(default_factory=lambda: _env_int("MAXIE_MAX_STEPS", 60))
+    # Only used to show how full the context is; Ollama's own setting decides the real size.
+    context_window: int = field(default_factory=lambda: _env_int("MAXIE_CONTEXT_WINDOW", 32_768))
+    allow_read: bool = False
+    show_thinking: bool = False
+
+    # Limits sized for local models with ~32k-token context windows.
+    max_tool_output_chars: int = 12_000
+    read_file_max_lines: int = 400
+    history_char_budget: int = 60_000
+
+    def __post_init__(self) -> None:
+        self.workspace = Path(self.workspace).expanduser().resolve()
