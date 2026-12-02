@@ -35,6 +35,7 @@ class Settings:
     max_tool_output_chars: int = 12_000
     read_file_max_lines: int = 400
     history_char_budget: int = 60_000
+    mention_max_chars: int = 24_000  # all @-attached files in one prompt, together
 
     def __post_init__(self) -> None:
         self.workspace = Path(self.workspace).expanduser().resolve()

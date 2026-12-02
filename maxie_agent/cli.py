@@ -21,6 +21,7 @@ from pydantic_ai import (
 from maxie_agent import __version__
 from maxie_agent.agent import build_agent
 from maxie_agent.config import Settings
+from maxie_agent.mentions import FileIndex, MentionCompleter, expand_mentions
 from maxie_agent.permissions import Category, PermissionGate
 from maxie_agent.tools import MaxieDeps
 from maxie_agent.ui import UI
@@ -113,14 +114,18 @@ def check_ollama(settings: Settings) -> str | None:
     return None
 
 
-def _make_reader():
-    """prompt_toolkit gives line editing + history; fall back to input() when not a TTY."""
+def _make_reader(settings: Settings):
+    """prompt_toolkit gives line editing, history and @-file completion; fall back to input()
+    when not a TTY."""
     if sys.stdin.isatty():
         try:
             from prompt_toolkit import PromptSession
+            from prompt_toolkit.completion import ThreadedCompleter
             from prompt_toolkit.formatted_text import HTML
 
-            session = PromptSession()
+            # Threaded so scanning a big workspace never stalls typing.
+            completer = ThreadedCompleter(MentionCompleter(FileIndex(settings.workspace)))
+            session = PromptSession(completer=completer, complete_while_typing=True)
             return lambda: session.prompt(HTML("<ansicyan><b>maxie&gt;</b></ansicyan> "))
         except Exception:  # noqa: BLE001 - any terminal incompatibility -> plain input
             pass
@@ -160,11 +165,13 @@ def handle_command(
 
 
 def run_turn(text: str, agent, deps: MaxieDeps, history: History, ui: UI, usage: SessionUsage) -> None:
+    expanded = expand_mentions(text, deps.settings)
+    ui.show_attachments(expanded)
     ui.start_turn()
     result = None
     try:
         result = agent.run_sync(
-            text,
+            expanded.prompt,
             deps=deps,
             message_history=history.messages(),
             event_stream_handler=ui.handle_events,
@@ -215,7 +222,7 @@ def main(argv: list[str] | None = None) -> int:
     if warning := check_ollama(settings):
         ui.warn(warning)
 
-    read_line = _make_reader()
+    read_line = _make_reader(settings)
     while True:
         try:
             text = read_line().strip()

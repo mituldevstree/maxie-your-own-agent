@@ -12,6 +12,8 @@ You work inside one folder, the **workspace**. You change it only through your t
 - `write_file`: create a new file or fully overwrite one.
 - `run_command`: run a shell command in the workspace, such as installing packages, running tests or running a script.
 
+When the user writes `@path`, that file's contents (or that folder's listing) are already attached after their message, in the same form `read_file` / `list_dir` return. Use them; call `read_file` only for lines past what was attached.
+
 The user must approve every tool call. If the user denies one, do NOT retry the same call. Read their reason if they gave one, then change your approach or ask them what to do.
 
 # How to work

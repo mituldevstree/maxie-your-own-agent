@@ -72,6 +72,19 @@ maxie> write a Python script that renames all .jpeg files in ./photos to .jpg
 
 Press `Ctrl+C` while Maxie is working to interrupt the current reply.
 
+### Attaching files with `@`
+
+Type `@` followed by a path to send a file's contents along with your message:
+
+```
+maxie> explain @src/app.py
+maxie> the tests in @tests/ fail since @"src/my utils.js" changed, fix it
+```
+
+As you type after `@`, a menu suggests matching workspace files and folders (`Tab` or the arrow keys to pick one). Prefix, file-name and fuzzy matches are all offered; `node_modules`, `.git` and other ignored folders are skipped. Quote paths that contain spaces.
+
+When you send the message, each tagged file is attached as `read_file` would show it (the first 400 lines, numbered), and a tagged folder as its `list_dir` listing. Maxie prints a `@ path (N lines)` line for each. You typed the path yourself, so tagged files are read without a permission prompt. Paths outside the workspace, missing paths and binary files are not attached, and Maxie warns you. Attachments are capped at 24,000 characters per message, to protect the local model's small context window.
+
 ### Status line and token usage
 
 While Maxie works, a live status line shows what it is doing, how long it has taken and roughly how many tokens it has generated:
@@ -111,7 +124,7 @@ Maxie can never access paths outside the workspace, even if you approve them.
 
 ## Project instructions: `MAXIE.md`
 
-If the workspace root contains a `MAXIE.md`, Maxie loads it at startup as standing instructions for that project. This is the one file it reads without asking. Use it for things like:
+If the workspace root contains a `MAXIE.md`, Maxie loads it at startup as standing instructions for that project. Apart from files you tag with `@`, this is the one file it reads without asking. Use it for things like:
 
 ```markdown
 # MAXIE.md

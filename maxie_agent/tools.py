@@ -121,6 +121,37 @@ def _write_text(p: Path, text: str, newline: str) -> None:
         f.write(text)
 
 
+def dir_view(p: Path, name: str) -> str:
+    """list_dir's output: one line per entry, folders first."""
+    entries = sorted(p.iterdir(), key=lambda e: (not e.is_dir(), e.name.lower()))
+    lines = []
+    for e in entries[:MAX_LIST_ENTRIES]:
+        if e.is_dir():
+            note = "  (ignored by search)" if e.name in IGNORE_DIRS else ""
+            lines.append(f"{e.name}/{note}")
+        else:
+            try:
+                size = e.stat().st_size
+            except OSError:
+                size = 0
+            lines.append(f"{e.name}  ({size} bytes)")
+    if len(entries) > MAX_LIST_ENTRIES:
+        lines.append(f"... and {len(entries) - MAX_LIST_ENTRIES} more")
+    return f"{name}:\n" + ("\n".join(lines) if lines else "(empty)")
+
+
+def numbered_view(lines: list[str], name: str, start: int, limit: int, max_chars: int) -> str:
+    """read_file's output: a header, numbered lines, and where to continue."""
+    total = len(lines)
+    start = max(1, start)
+    chunk = lines[start - 1 : start - 1 + limit]
+    body = "\n".join(f"{n:>5}\t{line}" for n, line in enumerate(chunk, start))
+    end = start + len(chunk) - 1
+    header = f"{name} (lines {start}-{end} of {total})"
+    footer = f"\n... more below; call read_file with start_line={end + 1}" if end < total else ""
+    return truncate(f"{header}\n{body}{footer}", max_chars)
+
+
 def _diff_lines(text: str) -> list[str]:
     lines = text.splitlines(keepends=True)
     if lines and not lines[-1].endswith("\n"):
@@ -152,22 +183,7 @@ async def list_dir(ctx: RunContext[MaxieDeps], path: str = ".") -> str:
         raise ModelRetry(f"'{path}' is not a folder. Use read_file for files.")
     if denied := _permit(ctx, Category.READ, f"list_dir {rel(ctx.deps, p)}"):
         return denied
-
-    entries = sorted(p.iterdir(), key=lambda e: (not e.is_dir(), e.name.lower()))
-    lines = []
-    for e in entries[:MAX_LIST_ENTRIES]:
-        if e.is_dir():
-            note = "  (ignored by search)" if e.name in IGNORE_DIRS else ""
-            lines.append(f"{e.name}/{note}")
-        else:
-            try:
-                size = e.stat().st_size
-            except OSError:
-                size = 0
-            lines.append(f"{e.name}  ({size} bytes)")
-    if len(entries) > MAX_LIST_ENTRIES:
-        lines.append(f"... and {len(entries) - MAX_LIST_ENTRIES} more")
-    return f"{rel(ctx.deps, p)}:\n" + ("\n".join(lines) if lines else "(empty)")
+    return dir_view(p, rel(ctx.deps, p))
 
 
 async def find_files(ctx: RunContext[MaxieDeps], pattern: str, path: str = ".") -> str:
@@ -258,16 +274,10 @@ async def read_file(ctx: RunContext[MaxieDeps], path: str, start_line: int = 1, 
     if _is_binary(p):
         return f"'{rel(ctx.deps, p)}' is a binary file ({p.stat().st_size} bytes); not shown."
 
+    s = ctx.deps.settings
+    limit = min(max_lines or s.read_file_max_lines, s.read_file_max_lines)
     lines = _read_text(p)[0].split("\n")
-    total = len(lines)
-    limit = min(max_lines or ctx.deps.settings.read_file_max_lines, ctx.deps.settings.read_file_max_lines)
-    start = max(1, start_line)
-    chunk = lines[start - 1 : start - 1 + limit]
-    body = "\n".join(f"{n:>5}\t{line}" for n, line in enumerate(chunk, start))
-    end = start + len(chunk) - 1
-    header = f"{rel(ctx.deps, p)} (lines {start}-{end} of {total})"
-    footer = f"\n... more below; call read_file with start_line={end + 1}" if end < total else ""
-    return truncate(f"{header}\n{body}{footer}", ctx.deps.settings.max_tool_output_chars)
+    return numbered_view(lines, rel(ctx.deps, p), start_line, limit, s.max_tool_output_chars)
 
 
 # ---------------------------------------------------------------- write tools

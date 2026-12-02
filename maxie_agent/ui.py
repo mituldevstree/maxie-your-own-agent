@@ -35,6 +35,7 @@ from rich.text import Text
 
 from maxie_agent import __version__
 from maxie_agent.config import Settings
+from maxie_agent.mentions import Expanded
 from maxie_agent.permissions import Answer, Category, parse_answer
 from maxie_agent.usage import SessionUsage, fmt_duration, fmt_tokens
 
@@ -64,6 +65,7 @@ COMMANDS = (
 USAGE_TIPS = (
     ("Ask in plain words", "maxie> add input validation to the signup form"),
     ("", "maxie> why does `npm test` fail? fix it"),
+    ("Attach files", "maxie> explain @src/app.py   (type @ to pick a file or folder)"),
     ("Approve each action", "y yes   a always   n no   or type what to do instead"),
     ("Interrupt / quit", "Ctrl+C stops the current reply   Ctrl+D or /exit quits"),
     ("Project rules", "put standing instructions in MAXIE.md at the workspace root"),
@@ -185,6 +187,13 @@ class UI:
         else:
             t.add_row("context", "-", f"window {fmt_tokens(window)} tokens")
         self.console.print(Panel.fit(t, title="Session usage", title_align="left", border_style="cyan"))
+
+    def show_attachments(self, expanded: Expanded) -> None:
+        """The @-mentioned files sent with the prompt, and any that could not be."""
+        for a in expanded.attached:
+            self.console.print(f"  [cyan]@[/] {escape(a.path)} [dim]({escape(a.note)})[/]")
+        for problem in expanded.problems:
+            self.warn(escape(problem))
 
     def info(self, msg: str) -> None:
         self.console.print(msg)

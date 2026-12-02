@@ -11,6 +11,7 @@ maxie_agent/
   permissions.py          PermissionGate: read / write / shell approval + session "always" grants
   tools.py                MaxieDeps + the 7 tools + workspace path sandbox
   agent.py                build_agent(): OllamaModel + instructions + tools
+  mentions.py             @path mentions: attach tagged files to the prompt, @-completion menu
   ui.py                   rich console output, welcome screen, live status line, streaming,
                           permission prompt rendering
   usage.py                session token totals (SessionUsage) and token/duration formatting
@@ -23,6 +24,7 @@ tests/                    pytest; no model needed
 
 ```
 user input ──► cli.run_turn()
+                 mentions.expand_mentions(): append each @file / @folder to the prompt
                  agent.run_sync(prompt, deps, message_history, event_stream_handler)
                    │
                    ├─► model (Ollama, OpenAI-compatible, streaming)
@@ -45,6 +47,7 @@ user input ──► cli.run_turn()
 - **The base prompt goes in `instructions=`, not `system_prompt=`.** It is re-sent on every run and is never stored in the message history, so trimming history cannot drop it. Dynamic environment info (OS, shell, workspace, date) and `MAXIE.md` are appended as extra instruction functions.
 - **History is trimmed by whole turns.** Each turn's `new_messages()` is kept as one unit, and the oldest units are dropped once the total exceeds `history_char_budget`. That keeps tool-call/tool-return pairs intact.
 - **Shell:** `cmd.exe` on Windows and `/bin/sh` elsewhere (via `shell=True`), with `stdin=DEVNULL` so interactive commands fail fast instead of hanging. On timeout the whole process tree is killed (`taskkill /T` or `killpg`), because killing only the shell would leave its children holding the output pipes open.
+- **`@` mentions skip the permission gate.** The user typed the path, so the read is theirs, not the model's. They are still confined to the workspace, rendered with the same `numbered_view` / `dir_view` helpers as `read_file` / `list_dir`, and capped by `mention_max_chars`. The attached text becomes part of the user prompt, so it is stored in history and trimmed with its turn.
 - **Truncation:** every tool output is capped (`max_tool_output_chars`, head + tail), because local models run with small context windows.
 
 ## Adding a tool
