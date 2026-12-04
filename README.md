@@ -7,9 +7,9 @@ Built with [pydantic-ai](https://ai.pydantic.dev).
 ## Requirements
 
 - Python 3.11+
-- Ollama running locally, with a model that supports **tool calling**. The default is `mimo-v2.6:latest`:
+- Ollama running locally, with a model that supports **tool calling**. The default is `qwen3.8:latest`:
   ```
-  ollama pull mimo-v2.6:latest
+  ollama pull qwen3.8:latest
   ```
 
 ## Install
@@ -51,11 +51,12 @@ maxie> write a Python script that renames all .jpeg files in ./photos to .jpg
 | Flag | Env var | Default | Meaning |
 |---|---|---|---|
 | `-w, --workspace DIR` | | current folder | The folder Maxie may touch. Paths outside it are refused. |
-| `-m, --model NAME` | `MAXIE_MODEL` | `mimo-v2.6:latest` | Ollama model |
+| `-m, --model NAME` | `MAXIE_MODEL` | `qwen3.8:latest` | Ollama model |
 | `--base-url URL` | `MAXIE_OLLAMA_URL` | `http://localhost:11434/v1` | Ollama's OpenAI-compatible endpoint |
 | `--allow-read` | | off | Approve all reads up front, and ask only for writes and commands |
 | `--timeout SEC` | `MAXIE_CMD_TIMEOUT` | `120` | Time limit for each shell command |
 | `--max-steps N` | `MAXIE_MAX_STEPS` | `60` | Most model requests allowed in one reply |
+| | `MAXIE_APPROVALS_FILE` | `~/.maxie/permissions.json` | Where "always" answers are saved. Set it empty to keep them for the session only |
 | | `MAXIE_CONTEXT_WINDOW` | `32768` | Context size used to show how full the context is (display only; Ollama sets the real size) |
 
 ### Commands inside Maxie
@@ -65,8 +66,8 @@ maxie> write a Python script that renames all .jpeg files in ./photos to .jpg
 | `/help` | Show commands and usage tips (also shown at startup) |
 | `/usage` | Token usage for the session: input, output, requests, tool calls, context fill (`/tokens` works too) |
 | `/clear` | Forget the conversation and start fresh |
-| `/perms` | Show what is approved for this session |
-| `/reset-perms` | Revoke every "always" approval |
+| `/perms` | Show what is approved |
+| `/reset-perms` | Revoke every "always" approval, saved ones too |
 | `/think` | Show or hide the model's reasoning |
 | `/exit` | Quit (`Ctrl+D` works too) |
 
@@ -162,11 +163,14 @@ Each tool falls into one of three categories, and each use is approved separatel
 At a prompt, answer:
 
 - `y` to allow it once.
-- `a` to always allow it for this session. For read and write, this covers the whole category. For shell, it covers only that exact command.
+- `a` to always allow it. For a read or a write, this allows all reads and writes. For a shell command, it allows any later command run with the same programs: `a` on `cd app && npm test` also allows `npm run build` and `cd src`. A command whose programs Maxie cannot tell for sure (`$(...)`, backticks, heredocs, or a program that runs other commands, such as `sh -c`, `cmd /c`, `xargs` or `sudo`) is allowed only exactly as written.
+- `all` (shell only) to allow every command.
 - `n` to deny it. Maxie is told you said no and won't retry the same action.
 - **any other text** to deny it and pass your text to Maxie as an instruction, for example `use pnpm, not npm`.
 
-Approvals last for the current session only, and nothing is saved to disk.
+Commands that look destructive (`rm -rf`, `del /s`, `git reset --hard`, `git push --force` and the like) are asked about every time, whatever you answered before.
+
+"Always" answers are saved per workspace folder in `~/.maxie/permissions.json`, so the next run in that folder starts with them; Maxie lists them at startup. The file lives outside the workspace on purpose: a cloned repository cannot ship approvals for itself. `/reset-perms` forgets them, and `MAXIE_APPROVALS_FILE=` (empty) turns saving off.
 
 Maxie can never access paths outside the workspace, even if you approve them.
 
@@ -184,7 +188,7 @@ If the workspace root contains a `MAXIE.md`, Maxie loads it at startup as standi
 ## Tips for local models
 
 - Local models are much slower than cloud models, especially on CPU only. Give focused tasks: "add X to file Y" works better than "build me a whole app".
-- **Context window:** Ollama loads `mimo-v2.6` with a 32k-token context by default. To raise it, set `OLLAMA_CONTEXT_LENGTH` (for example to `65536`) before starting Ollama. That uses more RAM. When the conversation gets long, Maxie drops the oldest turns; use `/clear` between unrelated tasks.
+- **Context window:** Ollama loads `qwen3.8` with a 32k-token context by default. To raise it, set `OLLAMA_CONTEXT_LENGTH` (for example to `65536`) before starting Ollama. That uses more RAM. When the conversation gets long, Maxie drops the oldest turns; use `/clear` between unrelated tasks.
 - Maxie won't start servers that run until you stop them, such as `npm run dev`. Run those in another terminal yourself.
 - If tool calls misbehave, try a stronger tool-calling model, for example `maxie -m qwen3:14b`.
 

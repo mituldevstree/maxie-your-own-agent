@@ -37,29 +37,19 @@ from maxie_agent import __version__
 from maxie_agent.activity import VERBS, call_title, diff_lines, result_lines
 from maxie_agent.config import Settings
 from maxie_agent.mentions import Expanded
-from maxie_agent.permissions import Answer, Category, parse_answer
+from maxie_agent.permissions import Answer, Category, looks_destructive, parse_answer, shell_programs
 from maxie_agent.usage import SessionUsage, fmt_duration, fmt_tokens
 
 MAX_DETAIL_LINES = 150
 CATEGORY_STYLE = {Category.READ: "cyan", Category.WRITE: "yellow", Category.SHELL: "magenta"}
-ALWAYS_SCOPE = {
-    Category.READ: "all reads this session",
-    Category.WRITE: "all writes this session",
-    Category.SHELL: "this exact command this session",
-}
-DESTRUCTIVE = re.compile(
-    r"\brm\s+-\w*[rf]|\brmdir\s+/s|\bdel\s+/[sq]|\bformat\s+[a-z]:|\bgit\s+(reset\s+--hard|clean\s+-\w*f|push\s+.*--force)"
-    r"|\bdrop\s+(table|database)\b|\bmkfs\b|\bshutdown\b|Remove-Item\b.*-Recurse",
-    re.IGNORECASE,
-)
 
 # (command, what it does). cli.handle_command implements them; keep the two in step.
 COMMANDS = (
     ("/help", "show this help"),
     ("/usage", "token usage for this session  (also /tokens)"),
     ("/clear", "forget the conversation and start fresh"),
-    ("/perms", "show what is approved this session"),
-    ("/reset-perms", 'revoke all "always" approvals'),
+    ("/perms", "show what is approved"),
+    ("/reset-perms", 'revoke all "always" approvals, saved ones too'),
     ("/think", "show / hide model reasoning"),
     ("/exit", "quit  (also /quit, Ctrl+D)"),
 )
@@ -474,21 +464,26 @@ class UI:
         )
         if detail:
             self._print_detail(category, detail)
-        if category is Category.SHELL and DESTRUCTIVE.search(summary):
-            self.console.print("[bold red]  warning: this command looks destructive[/]")
-        self.console.print(
-            f"  [bold]y[/] yes   [bold]a[/] always ({ALWAYS_SCOPE[category]})   [bold]n[/] no   "
-            "[dim]or type what to do instead[/]"
-        )
+        if category is Category.SHELL:
+            if looks_destructive(summary):
+                self.console.print('[bold red]  warning: this command looks destructive; "always" never covers it[/]')
+            progs = shell_programs(summary)
+            scope = f"any {', '.join(sorted(progs))} command" if progs else "this exact command"
+            choices = f"[bold]a[/] always ({escape(scope)})   [bold]all[/] every command   "
+        else:
+            choices = "[bold]a[/] always (all reads and writes)   "
+        self.console.print(f"  [bold]y[/] yes   {choices}[bold]n[/] no   [dim]or type what to do instead[/]")
         try:
             raw = self.console.input(f"[{color}]allow?[/] ")
         except EOFError:
             raw = "n"
         self._at_line_start = True
         answer, feedback = parse_answer(raw)
-        label = {Answer.YES: "[green]allowed[/]", Answer.ALWAYS: "[green]allowed (always)[/]"}.get(
-            answer, "[red]denied[/]"
-        )
+        label = {
+            Answer.YES: "[green]allowed[/]",
+            Answer.ALWAYS: "[green]allowed (always)[/]",
+            Answer.ALWAYS_ALL: "[green]allowed (always)[/]",
+        }.get(answer, "[red]denied[/]")
         self.console.print(f"  {label}")
         self._mode = "tool"
         self._start_spinner()

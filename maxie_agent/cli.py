@@ -17,12 +17,13 @@ from pydantic_ai import (
     UsageLimitExceeded,
     UsageLimits,
 )
+from rich.markup import escape
 
 from maxie_agent import __version__
 from maxie_agent.agent import build_agent
 from maxie_agent.config import Settings
 from maxie_agent.mentions import expand_mentions, mention_prompt_session
-from maxie_agent.permissions import Category, PermissionGate
+from maxie_agent.permissions import ApprovalStore, Category, PermissionGate
 from maxie_agent.tools import MaxieDeps
 from maxie_agent.ui import UI
 from maxie_agent.usage import SessionUsage, last_request_tokens
@@ -146,12 +147,10 @@ def handle_command(
         usage.context_tokens = 0
         ui.info("[green]Conversation cleared.[/]")
     elif name == "/perms":
-        ui.info(gate.describe())
+        ui.info(escape(gate.describe()))
     elif name == "/reset-perms":
         gate.reset()
-        if settings.allow_read:
-            gate.auto.add(Category.READ)
-        ui.info("[green]Session approvals revoked.[/]")
+        ui.info('[green]All "always" approvals revoked, saved ones too.[/]')
     elif name == "/think":
         settings.show_thinking = not settings.show_thinking
         ui.info(f"Model reasoning {'shown' if settings.show_thinking else 'hidden'}.")
@@ -211,7 +210,9 @@ def main(argv: list[str] | None = None) -> int:
     gate = PermissionGate(
         ask=ui.ask_permission,
         on_auto=ui.note_auto_approved,
-        auto={Category.READ} if settings.allow_read else set(),
+        preapproved={Category.READ} if settings.allow_read else set(),
+        store=ApprovalStore(settings.approvals_file, settings.workspace) if settings.approvals_file else None,
+        on_warning=ui.warn,
     )
     deps = MaxieDeps(settings=settings, gate=gate)
     agent = build_agent(settings)
@@ -221,6 +222,8 @@ def main(argv: list[str] | None = None) -> int:
     ui.banner()
     if warning := check_ollama(settings):
         ui.warn(warning)
+    if gate.has_approvals:
+        ui.info("[dim]Remembered approvals for this folder (/reset-perms forgets them):[/]\n" + escape(gate.describe()))
 
     read_line = _make_reader(settings)
     while True:

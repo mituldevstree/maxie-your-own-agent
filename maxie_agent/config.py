@@ -17,10 +17,18 @@ def _env_int(name: str, default: int) -> int:
         return default
 
 
+def _approvals_file() -> Path | None:
+    """Where "always" answers are saved. MAXIE_APPROVALS_FILE= (empty) keeps them per session."""
+    raw = os.environ.get("MAXIE_APPROVALS_FILE")
+    if raw is None:
+        return Path.home() / ".maxie" / "permissions.json"
+    return Path(raw).expanduser() if raw.strip() else None
+
+
 @dataclass
 class Settings:
     workspace: Path = field(default_factory=Path.cwd)
-    model: str = field(default_factory=lambda: os.environ.get("MAXIE_MODEL", "mimo-v2.6:latest"))
+    model: str = field(default_factory=lambda: os.environ.get("MAXIE_MODEL", "qwen3.8:latest"))
     base_url: str = field(
         default_factory=lambda: os.environ.get("MAXIE_OLLAMA_URL", "http://localhost:11434/v1")
     )
@@ -29,6 +37,7 @@ class Settings:
     # Only used to show how full the context is; Ollama's own setting decides the real size.
     context_window: int = field(default_factory=lambda: _env_int("MAXIE_CONTEXT_WINDOW", 32_768))
     allow_read: bool = False
+    approvals_file: Path | None = field(default_factory=_approvals_file)
     show_thinking: bool = False
 
     # Limits sized for local models with ~32k-token context windows.

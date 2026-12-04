@@ -8,7 +8,8 @@ maxie_agent/
   __init__.py             sets PYDANTIC_AI_NO_BANNER before pydantic_ai is imported
   __main__.py             `python -m maxie_agent`
   config.py               Settings dataclass (defaults ← env vars ← CLI flags)
-  permissions.py          PermissionGate: read / write / shell approval + session "always" grants
+  permissions.py          PermissionGate: read / write / shell approval, "always" grants (per program
+                          for shell), saved per workspace by ApprovalStore
   tools.py                MaxieDeps + the 7 tools + workspace path sandbox
   agent.py                build_agent(): OllamaModel + instructions + tools
   mentions.py             @path mentions: attach tagged files to the prompt, @-completion menu
@@ -51,6 +52,8 @@ user input ──► cli.run_turn()
 - **Shell:** `cmd.exe` on Windows and `/bin/sh` elsewhere (via `shell=True`), with `stdin=DEVNULL` so interactive commands fail fast instead of hanging. On timeout the whole process tree is killed (`taskkill /T` or `killpg`), because killing only the shell would leave its children holding the output pipes open.
 - **`@` mentions skip the permission gate.** The user typed the path, so the read is theirs, not the model's. They are still confined to the workspace, rendered with the same `numbered_view` / `dir_view` helpers as `read_file` / `list_dir`, and capped by `mention_max_chars`. The attached text becomes part of the user prompt, so it is stored in history and trimmed with its turn.
 - **The activity log prints a tool's header when the tool starts.** pydantic-ai emits a `FunctionToolCallEvent` for every call in a batch before running any of them, so `ui.UI` queues the calls and prints the next header only when the previous result arrives. Each header therefore sits directly above its own permission prompt and result. A write's diff reaches the UI from `ask_permission`, or from `PermissionGate.on_auto` when the write was auto-approved; the diff is shown under the result only in the second case.
+- **Shell "always" is per program.** `shell_programs()` splits a command at `;`, `&`, `|`, `&&`, `||` and newlines outside quotes, with the quoting and escape rules of the shell `run_shell` uses (cmd.exe: `"` and `^`; sh: `"`, `'` and `\`), and takes each segment's program after any leading redirections and (sh) variable assignments. When in doubt it splits more, which only means more prompts. It returns `None`, and the command can then only be approved exactly, for anything it cannot see through: `$(...)`, backticks, heredocs, an open quote, or a program that runs other commands (`sh`, `cmd`, `xargs`, `sudo`, ...). Commands matching `DESTRUCTIVE` are never auto-approved.
+- **Saved approvals live outside the workspace.** `ApprovalStore` keeps one entry per workspace (keyed by its normalized absolute path) in `~/.maxie/permissions.json`, so a repository cannot pre-approve itself. `--allow-read` goes into `PermissionGate.preapproved`, which is never saved and survives `/reset-perms`.
 - **Truncation:** every tool output is capped (`max_tool_output_chars`, head + tail), because local models run with small context windows.
 
 ## Adding a tool
